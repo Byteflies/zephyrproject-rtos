@@ -391,6 +391,55 @@ static int pcf85363a_get_time(const struct device *dev, struct rtc_time *timeptr
 	return 0;
 }
 
+#ifdef CONFIG_RTC_CALIBRATION
+
+/*
+ * The offset register adds or removes clock pulses, which changes the length of a second (see
+ * the data sheet, section 7.8). A positive offset makes the second longer, so the clock runs
+ * slower. The Zephyr API takes it the other way around: a positive calibration makes the clock
+ * run faster.
+ *
+ * The driver never sets the OFFM bit, so it keeps its reset value of 0, normal mode. In normal
+ * mode the correction is made every 4 hours, and each step is 2170 parts-per-billion.
+ */
+#define PCF85363A_OFFSET_PPB_PER_LSB 2170
+#define PCF85363A_OFFSET_MIN         INT8_MIN
+#define PCF85363A_OFFSET_MAX         INT8_MAX
+
+static int pcf85363a_set_calibration(const struct device *dev, int32_t freq_ppb)
+{
+	int64_t offset = DIV_ROUND_CLOSEST(-(int64_t)freq_ppb, PCF85363A_OFFSET_PPB_PER_LSB);
+	uint8_t reg;
+
+	if (offset < PCF85363A_OFFSET_MIN || offset > PCF85363A_OFFSET_MAX) {
+		LOG_WRN("calibration value (%d ppb) out of range", freq_ppb);
+		return -EINVAL;
+	}
+
+	reg = (uint8_t)(int8_t)offset;
+	LOG_DBG("freq_ppb = %d, offset = %d", freq_ppb, (int8_t)reg);
+
+	return pcf85363a_write_regs(dev, PCF85363A_OFFSET, &reg, 1);
+}
+
+static int pcf85363a_get_calibration(const struct device *dev, int32_t *freq_ppb)
+{
+	uint8_t reg;
+	int err;
+
+	err = pcf85363a_read_regs(dev, PCF85363A_OFFSET, &reg, 1);
+	if (err != 0) {
+		return err;
+	}
+
+	*freq_ppb = -(int8_t)reg * PCF85363A_OFFSET_PPB_PER_LSB;
+	LOG_DBG("freq_ppb = %d, offset = %d", *freq_ppb, (int8_t)reg);
+
+	return 0;
+}
+
+#endif /* CONFIG_RTC_CALIBRATION */
+
 static int pcf85363a_init(const struct device *dev)
 {
 	const struct pcf85363a_config *config = dev->config;
@@ -463,7 +512,11 @@ static int pcf85363a_init(const struct device *dev)
 static DEVICE_API(rtc, pcf85363a_api) = {
 	.set_time = pcf85363a_set_time,
 	.get_time = pcf85363a_get_time,
-	/* Alarm and calibration functions can be added here */
+#ifdef CONFIG_RTC_CALIBRATION
+	.set_calibration = pcf85363a_set_calibration,
+	.get_calibration = pcf85363a_get_calibration,
+#endif /* CONFIG_RTC_CALIBRATION */
+	/* Alarm functions can be added here */
 };
 
 #define PCF85363A_INIT(inst)                                                                       \
